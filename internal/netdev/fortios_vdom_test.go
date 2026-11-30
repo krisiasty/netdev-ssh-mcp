@@ -610,7 +610,7 @@ func TestCheckCommandOnAnyPlatformShowRunningConfig(t *testing.T) {
 }
 
 func TestRequireFortiOSServer(t *testing.T) {
-	for _, ident := range []string{identFortiOS, identFortiSSH} {
+	for _, ident := range []string{identFortiOS, identFortiSSH, "SSH-2.0-S_vot", "SSH-2.0-P_WvI", "SSH-2.0-Zl-NBaulRz0maR"} {
 		if err := requireFortiOSServer(ident); err != nil {
 			t.Errorf("requireFortiOSServer(%q) = %v", ident, err)
 		}
