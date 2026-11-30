@@ -95,6 +95,10 @@ func TestClassifyIdent(t *testing.T) {
 		{"SSH-2.0-q4bNXYer", identObfuscated},       // FortiOS 7.4.12
 		{"SSH-2.0-ZA_YzKcb", identObfuscated},       // FortiOS, token with "_"
 		{"SSH-2.0-Zl-NBaulRz0maR", identObfuscated}, // FortiOS 7.4.13, token with "-"
+		{"SSH-2.0-S_vot", identObfuscated},          // FortiOS 7.4.12, 5 characters
+		{"SSH-2.0-P_WvI", identObfuscated},          // FortiOS, 5 characters
+		{"SSH-2.0-a_Z4", identObfuscated},           // 4 characters, the minimum
+		{"SSH-2.0-a_Z", identUnknown},               // 3 characters, below the minimum
 		{"SSH-2.0-Comware-7.1.064", identUnknown},
 		{identCumulus, identLinux},
 		{identUbuntu, identLinux},

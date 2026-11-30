@@ -83,10 +83,12 @@ const (
 var (
 	plainOpenSSHRe = regexp.MustCompile(`^OpenSSH_\d+(?:\.\d+)*(?:p\d+)?$`)
 	// The FortiOS random token can contain "_" and "-" as well as letters
-	// and digits, such as "ZA_YzKcb" or "Zl-NBaulRz0maR". Identification
-	// strings of other platforms carry a version with a dot, and are
-	// matched before this.
-	obfuscatedRe  = regexp.MustCompile(`^[A-Za-z0-9_-]{6,16}$`)
+	// and digits, and its length varies: "S_vot", "pOn0cZbl" and
+	// "Zl-NBaulRz0maR" have all been seen. Identification strings of other
+	// platforms carry a version with a dot, or are matched before this. At
+	// least 4 characters are required, so a very short string is not taken
+	// for one.
+	obfuscatedRe  = regexp.MustCompile(`^[A-Za-z0-9_-]{4,32}$`)
 	linuxDistroRe = regexp.MustCompile(`(?i)\b(?:debian|ubuntu)\b`)
 )
 
