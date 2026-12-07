@@ -1,14 +1,15 @@
 # netdev-ssh-mcp
 
 MCP server for interacting with network devices (switches, routers, firewalls) over SSH.
-Supports Arista EOS, Cisco NX-OS, Cisco IOS/IOS-XE, Juniper JunOS, FortiGate FortiOS, and Cumulus Linux 4.x.
+Supports Arista EOS, Cisco NX-OS, Cisco IOS/IOS-XE, Juniper JunOS, FortiGate FortiOS, and Cumulus Linux 4.x and 5.x
+(5.x support is preliminary: see [`run_show_command`](#run_show_command)).
 Exposes network device operations as tools for use with Claude Code / Claude Desktop / Codex
 (and other MCP clients)
 
 ## Platform detection
 
 Every tool that talks to a device takes an optional `device_type`: `eos`, `ios`, `nxos`, `junos`, `fortios` or
-`cumulus4x` (`fortigate` is accepted as an alias for `fortios`; `cumulus4x` has no alias).
+`cumulus4x` or `cumulus5x` (`fortigate` is accepted as an alias for `fortios`; the Cumulus types have no alias).
 Pass it when you know the platform, for example from an inventory system.
 
 When `device_type` is omitted, the server detects the platform over SSH before running the command:
@@ -16,16 +17,19 @@ When `device_type` is omitted, the server detects the platform over SSH before r
 1. It reads the SSH server identification string, which narrows the candidates and picks one probe command that the
    likely platform accepts.
 2. It runs that read-only probe on the same connection: `show version`, `get system status` when the server looks
-   like a FortiGate, or `cat /etc/os-release` when the server identifies as Debian or Ubuntu (Cumulus Linux 4.x is
+   like a FortiGate, or `cat /etc/os-release` when the server identifies as Debian or Ubuntu (Cumulus Linux is
    Debian based).
 3. It matches platform-specific lines at the start of the probe output: the `Arista <model>` line (EOS), `Junos:` (JunOS),
    `Cisco Nexus Operating System` (NX-OS), `Cisco IOS Software` / `Cisco IOS XE Software` (IOS), and
-   `Version: FortiGate` (FortiOS). For the os-release probe, `cumulus4x` needs both `ID=cumulus-linux` and a
-   `VERSION_ID` starting with `4.`, each as a whole line (quotes around the value are accepted).
+   `Version: FortiGate` (FortiOS). For the os-release probe, `cumulus4x` and `cumulus5x` need both
+   `ID=cumulus-linux` and a `VERSION_ID` starting with `4.` or `5.` respectively, each as a whole line (quotes around
+   the value are accepted).
+   Any other Cumulus Linux release is refused as unsupported.
    Exactly one platform must match; otherwise the call fails and asks for
    `device_type` instead of guessing.
 
-A Cumulus Linux switch whose SSH banner does not mention Debian cannot be detected; pass `device_type=cumulus4x`.
+A Cumulus Linux switch whose SSH banner does not mention Debian cannot be detected; pass `device_type=cumulus4x` or
+`device_type=cumulus5x`.
 
 The result is cached per host and port for an hour, so only the first call to a host pays for the extra connection.
 A command that fails with a syntax error drops the cached entry, so the next call probes again. Only the start of a
@@ -43,9 +47,11 @@ or a command joined with `;`) before detection logs in to the device.
 
 When a command fails, the error names the command and its exit status and, if the device rejected the syntax, says so.
 It never includes what the device printed: that output is untrusted, can contain secrets, and would bypass the
-obfuscation applied to successful output. There are two exceptions on Cumulus Linux 4.x, where Linux states the reason
-only in the output: `run_ping` and `run_traceroute`, whose output holds no secrets, and `get_logs`, which adds the first
-20 lines of the output after obfuscating them. In both cases the output follows the exit status.
+obfuscation applied to successful output. There are exceptions on Cumulus Linux, where the reason is stated only in
+the output. For `run_ping` and `run_traceroute` the output holds no secrets, and it follows the exit status. For a
+failed `get_logs` (on 4.x and 5.x), the error adds the first 20 lines of the output after obfuscating them. For a
+failed `run_show_command` or `get_config` on Cumulus Linux 5.x, the error includes the output of `nv` (NVUE's message),
+with terminal escape sequences removed and obfuscation applied first.
 
 Some platforms are recognised and refused. The Cisco Business switch OS is recognised from the SSH identification
 string before any command runs; Linux systems are identified by the `/etc/os-release` probe. Unsupported results are
@@ -53,8 +59,8 @@ not cached:
 
 | Platform | Reason |
 | --- | --- |
-| Cumulus Linux 5.x | Not supported; 5.x is configured through NVUE rather than NCLU |
-| Other Debian or Ubuntu based systems | Not supported; only Cumulus Linux 4.x is |
+| Cumulus Linux releases other than 4.x and 5.x | Not supported |
+| Other Debian or Ubuntu based systems | Not supported; only Cumulus Linux 4.x and 5.x are |
 | Cisco Business switch OS (Catalyst 1200/1300, CBS) | Does not answer SSH exec requests |
 
 ## Tools
@@ -62,7 +68,7 @@ not cached:
 ### `get_config`
 
 Retrieves the running or startup configuration from an Arista, Cisco Nexus,
-Cisco IOS/IOS-XE, Juniper JunOS, FortiGate FortiOS, or Cumulus Linux 4.x device.
+Cisco IOS/IOS-XE, Juniper JunOS, FortiGate FortiOS, or Cumulus Linux 4.x or 5.x device.
 Sensitive values (passwords, secrets, SNMP community names, BGP/OSPF/TACACS/RADIUS/IKE keys) are automatically
 replaced with keyed hash tokens:
 
@@ -82,7 +88,7 @@ identical secrets. See [Obfuscation](#obfuscation) for how the key is chosen.
 | `username` | string | no | `DEVICE_USERNAME` | SSH username |
 | `port` | int | no | 22 | SSH port |
 | `config_type` | string | no | `running` | `running` or `startup` (not on JunOS, FortiOS or Cumulus Linux) |
-| `device_type` | string | no | detected | `eos`, `ios`, `nxos`, `junos`, `fortios`, or `cumulus4x`; see [Platform detection](#platform-detection) |
+| `device_type` | string | no | detected | `eos`, `ios`, `nxos`, `junos`, `fortios`, `cumulus4x`, or `cumulus5x`; see [Platform detection](#platform-detection) |
 | `vdom` | string | no | — | FortiOS only: run in this VDOM; see [FortiGate VDOMs](#fortigate-vdoms) |
 
 Cisco IOS notes:
@@ -119,7 +125,11 @@ FortiOS notes:
 Cumulus Linux notes:
 
 - `device_type=cumulus4x` retrieves the configuration with `net show configuration commands`, the NCLU command list.
+- `device_type=cumulus5x` retrieves the configuration with `nv config show -o commands`, the NVUE `nv set` command
+  list of the applied configuration.
 - Cumulus Linux has no separate startup configuration, so `config_type=startup` is refused.
+- The output can include configuration snippet text (raw file contents) whose secrets have no name next to them, which
+  obfuscation cannot recognise; see [Obfuscation](#obfuscation).
 
 ### `run_show_command`
 
@@ -127,9 +137,8 @@ Runs operational read commands on a network device and returns the output.
 For Arista/Cisco/JunOS, the command must start with `show`. For FortiOS, the
 command must start with `get`, or be `show <path> [entry]` or `show full-configuration <path> [entry]` for part of the
 configuration (for example `show firewall service custom NAME`). For Cumulus Linux 4.x, the command must start with
-`net show`. Append
-`| json` for structured output where
-supported, or `| no-more` to disable pagination for text output.
+`net show`; for Cumulus Linux 5.x, with `nv show`. Append `| json` for structured output where supported, or
+`| no-more` to disable pagination for text output.
 
 | Parameter | Type | Required | Default | Description |
 | --- | --- | --- | --- | --- |
@@ -137,7 +146,7 @@ supported, or `| no-more` to disable pagination for text output.
 | `command` | string | yes | — | The operational read command to run |
 | `username` | string | no | `DEVICE_USERNAME` | SSH username |
 | `port` | int | no | 22 | SSH port |
-| `device_type` | string | no | detected | `eos`, `ios`, `nxos`, `junos`, `fortios`, or `cumulus4x`; see [Platform detection](#platform-detection) |
+| `device_type` | string | no | detected | `eos`, `ios`, `nxos`, `junos`, `fortios`, `cumulus4x`, or `cumulus5x`; see [Platform detection](#platform-detection) |
 | `vdom` | string | no | — | FortiOS only: run in this VDOM; see [FortiGate VDOMs](#fortigate-vdoms) |
 
 Example commands:
@@ -167,10 +176,40 @@ net show interface json
 >
 > On Cumulus Linux 4.x, `net show configuration`, `net show commit` and `net show rollback` (and their
 > abbreviations) are refused here. Use `get_config` instead.
+>
+> On Cumulus Linux 5.x, `nv show system config` (and its abbreviations) and any path that shows a secret are refused
+> here; see the Cumulus Linux 5.x rules below.
 
 On Cumulus Linux 4.x, the command may end with `json` for structured output. It takes no pipes or redirection:
 every word must contain only letters, digits and `. _ : / , @ %` and `-`, no word may start with `-`, and words are
 separated by spaces. The server appends `2>&1` itself so that error messages are returned.
+
+On Cumulus Linux 5.x (`cumulus5x`), the command must be `nv show` followed by an NVUE path, optionally ending with
+`-o json` for structured output. It takes no other option, pipes or redirection: every word must contain only letters,
+digits and `. _ : / , @ %` and `-`, no word may start with `-` (except the final `-o json`), and words are separated
+by spaces. The server appends `2>&1` itself. `nv set`, `nv config` (other than the server's own
+`nv config show -o commands` in `get_config`) and `nv action` cannot be run. Further rules:
+
+- A path that would show a secret is refused, with a pointer to `get_config` or to the parent path with `-o json`,
+  where the secret is replaced. The refused path words are `readonly-community`, `readwrite-community`,
+  `community-password`, `auth-md5`, `auth-sha`, `encrypt-aes`, `encrypt-des`, `password`, `hashed-password`, `secret`
+  and `md5-key`, and any word containing `password` or `secret`. NVUE accepts an unambiguous abbreviation of a path
+  word, so an abbreviation (any prefix) of one of those words is refused too, and so is any word that starts with one
+  of them, such as `readonly-community-v6`. A word joined with `/` or `,` is checked part by part, so
+  `snmp-server/readonly-community` is refused too. The NTP authentication keys (`service ntp <vrf> key`, abbreviations
+  included), whose secret is in a `value` row, are refused as well. The check fails closed: the path cannot tell a
+  secret from a non-secret word that abbreviates one (`set community`, an abbreviation of `community-password`) or from
+  an object name that contains one (a user `secretary`). The error names the refused word; show the parent path with
+  `-o json` instead.
+- `nv show system config` and its abbreviations, such as `nv show sys conf`, are refused: use `get_config`. So are
+  `nv show -o json` and `nv show system -o json`, whose JSON holds `system config` too, configuration snippets
+  included.
+- When `nv` fails (here or in `get_config`), the result is the error message NVUE prints, after obfuscation, instead
+  of only the exit status.
+  Terminal escape sequences (colour, bold) are removed from `nv` output.
+
+> **Preliminary.** The Cumulus Linux 5.x support is built from NVIDIA's documentation and has been tested on one
+> Cumulus Linux 5.11 switch only.
 
 On the other platforms, the command must be a single line holding a single command (no `;`), must start with the
 verb in lower case (`show`, or `get` or `show` on FortiOS), and may not use `<` or `>` redirection. Words are
@@ -198,8 +237,8 @@ refused.
 | `display json`, `display xml`, `display set` | | | | yes | |
 | `match W`, `except W`, `trim N` | | | | yes | |
 
-`cumulus4x` takes no filters; end the command with `json` instead. Without `device_type`, the detected platform's
-filters apply.
+`cumulus4x` and `cumulus5x` take no filters; end the command with `json` (4.x) or `-o json` (5.x) instead. Without
+`device_type`, the detected platform's filters apply.
 
 Filter arguments cannot use regular expressions beyond `.`, because `^`, `$`, `*`, `?`, brackets, braces, quotes and
 backslashes are not plain-word characters; options (`-v`) and a second word are refused too. The device still reads
@@ -217,7 +256,7 @@ management target.
 
 The command syntax follows the platform (`device_type`, or detected). On FortiOS,
 the tool uses `execute ping-options ...`, runs `execute ping`, then resets the
-options within the same SSH session. On Cumulus Linux 4.x it runs Linux `ping`:
+options within the same SSH session. On Cumulus Linux (4.x and 5.x) it runs Linux `ping`:
 `ping -c <count> [-s size] [-W timeout] [-I source | -I vrf] destination`, with 5 probes unless `count` is set.
 `vrf=default` adds no `-I`.
 
@@ -233,14 +272,14 @@ options within the same SSH session. On Cumulus Linux 4.x it runs Linux `ping`:
 | `vrf` | string | no | — | VRF name |
 | `size` | int | no | — | Packet size in bytes |
 | `outgoing_interface` | string | no | — | Outgoing interface; supported on FortiOS |
-| `device_type` | string | no | detected | `eos`, `ios`, `nxos`, `junos`, `fortios`, `cumulus4x`; sets ping syntax |
+| `device_type` | string | no | detected | `eos`, `ios`, `nxos`, `junos`, `fortios`, `cumulus4x`, `cumulus5x` |
 | `vdom` | string | no | — | FortiOS only: run in this VDOM; see [FortiGate VDOMs](#fortigate-vdoms) |
 
 `destination`, `source`, `vrf` and `outgoing_interface` may only contain
 letters, digits and `. _ : / @ % -`, which covers addresses, hostnames and
 interface names. Anything else is refused before the device is contacted.
 
-Cumulus Linux 4.x notes:
+Cumulus Linux notes (4.x and 5.x; `cumulus5x` behaves as `cumulus4x`):
 
 - `source` is an address or an interface, and `vrf` is the VRF device; both map to `-I`. `vrf` cannot be combined
   with `source`, `outgoing_interface` is not supported, and `destination`, `source` and `vrf` may not start with `-`.
@@ -263,8 +302,8 @@ expected path, and identifying which hop introduces latency.
 
 The command syntax follows the platform (`device_type`, or detected). On IOS,
 `vrf` is placed before the destination in the command. On FortiOS, the tool uses `execute traceroute-options ...`,
-runs `execute traceroute`, then resets the options within the same SSH session. On Cumulus Linux 4.x it runs Linux
-`traceroute [--no-vrf-switch] [-m max_hops] [-w timeout] [-q probe] [-s source-ip | -i source-iface | -i vrf] destination`.
+runs `execute traceroute`, then resets the options within the same SSH session. On Cumulus Linux (4.x and 5.x) it runs
+Linux `traceroute [--no-vrf-switch] [-m max_hops] [-w timeout] [-q probe] [-s source-ip | -i source-iface | -i vrf] destination`.
 
 | Parameter | Type | Required | Default | Description |
 | --- | --- | --- | --- | --- |
@@ -278,22 +317,22 @@ runs `execute traceroute`, then resets the options within the same SSH session. 
 | `source` | string | no | — | Source IP address or interface name |
 | `vrf` | string | no | — | VRF name |
 | `outgoing_interface` | string | no | — | Outgoing interface; supported on FortiOS |
-| `device_type` | string | no | detected | `eos`, `ios`, `nxos`, `junos`, `fortios`, `cumulus4x`; sets syntax |
+| `device_type` | string | no | detected | `eos`, `ios`, `nxos`, `junos`, `fortios`, `cumulus4x`, `cumulus5x` |
 | `vdom` | string | no | — | FortiOS only: run in this VDOM; see [FortiGate VDOMs](#fortigate-vdoms) |
 
 The same character restrictions as `run_ping` apply to `destination`, `source`,
 `vrf` and `outgoing_interface`.
 
-Cumulus Linux 4.x notes:
+Cumulus Linux notes (4.x and 5.x; `cumulus5x` behaves as `cumulus4x`):
 
 - `source` with `vrf` is refused and `outgoing_interface` is not supported, as for `run_ping`.
 - Without `vrf`, or with `vrf=default`, the trace runs in the default VRF: `vrf-wrapper.sh` moves it out of the
   management VRF the SSH login runs in, and prints a line saying so.
 - `vrf=mgmt` becomes `--no-vrf-switch`, which keeps the trace in the login's VRF. This relies on management VRF
   being enabled, the Cumulus default; without it, the trace runs in the default VRF.
-- An interface `source`, and any other `vrf`, become `-i`, which binds to the device. On Cumulus 4.x that needs a root
-  login; other users get `setsockopt SO_BINDTODEVICE: Operation not permitted`. An address `source` (`-s`) works for
-  any user.
+- An interface `source`, and any other `vrf`, become `-i`, which binds to the device. On Cumulus 4.x, and on
+  5.0 and 5.1 (kernel 4.19), that needs a root login, but not on 5.2 and later; other users get
+  `setsockopt SO_BINDTODEVICE: Operation not permitted`. An address `source` (`-s`) works for any user.
 - A completed trace exits with status 0 even when the destination is unreachable, so any non-zero exit status is
   reported as an error, with the device output that states the reason.
 
@@ -309,11 +348,15 @@ allowed; [`list_log_units`](#list_log_units) returns it. Platforms without a lis
 
 | Platform | Unit | Service |
 | --- | --- | --- |
-| `cumulus4x` | `clagd` | MLAG |
-| `cumulus4x` | `frr` | FRRouting routing daemons (zebra, bgpd, ospfd, ...) |
-| `cumulus4x` | `mstpd` | Spanning tree |
-| `cumulus4x` | `ptmd` | Prescriptive Topology Manager |
-| `cumulus4x` | `switchd` | Switching ASIC driver |
+| `cumulus4x`, `cumulus5x` | `clagd` | MLAG |
+| `cumulus4x`, `cumulus5x` | `frr` | FRRouting routing daemons (zebra, bgpd, ospfd, ...) |
+| `cumulus4x`, `cumulus5x` | `mstpd` | Spanning tree |
+| `cumulus4x`, `cumulus5x` | `ptmd` | Prescriptive Topology Manager |
+| `cumulus4x`, `cumulus5x` | `switchd` | Switching ASIC driver |
+
+On Cumulus Linux 5.x, `nvued`, the NVUE service, is left out on purpose. Its journal is NVUE's change history: every
+command an administrator ran, and who ran it. That is the kind of data `run_show_command` refuses on 4.x
+(`net show commit`), and the command text can hold secrets that NVUE may not mask.
 
 The tool runs:
 
@@ -325,7 +368,9 @@ The account must be able to read the system journal without `sudo`, for example 
 group. Without that, journalctl prints a "You are currently not seeing messages from other users and the system" hint.
 If it can still open a journal file, the result holds at most the account's own messages and ends with a note saying
 so. On Cumulus 4.x it usually cannot, and exits with "No journal files were opened due to insufficient permissions";
-the error then includes that output and a note to add the account to the `systemd-journal` group.
+the error then includes that output and a note to add the account to the `systemd-journal` group. On Cumulus 5.x,
+members of `adm` can read the journal as well, but `adm` also opens the log files in `/var/log`, among them
+`auth.log` and NVUE's command log, so `systemd-journal` is the narrower choice on both versions.
 
 | Parameter | Type | Required | Default | Description |
 | --- | --- | --- | --- | --- |
@@ -335,7 +380,7 @@ the error then includes that output and a note to add the account to the `system
 | `lines` | int | no | 1000 | Return at most the newest N entries of the window, 1 to 100000 |
 | `username` | string | no | `DEVICE_USERNAME` | SSH username |
 | `port` | int | no | 22 | SSH port |
-| `device_type` | string | no | detected | Only `cumulus4x` has log units; see [Platform detection](#platform-detection) |
+| `device_type` | string | no | detected | Only `cumulus4x` and `cumulus5x` have log units; see [Platform detection](#platform-detection) |
 
 `since` is checked before the tool connects and accepts only:
 
@@ -772,14 +817,32 @@ Restart Claude Desktop after editing the config.
 
 Sensitive values are obfuscated by default in `get_config` and `run_show_command` output. Besides each platform's
 configuration syntax, which includes the Cumulus Linux 4.x NCLU commands (BGP neighbor passwords, OSPF keys, SNMP
-communities and SNMPv3 keys, 802.1X RADIUS secrets) and the `snmpd.conf` and `/etc/tacplus_servers` syntax, JSON output
-is covered on every platform: the value under a key that names a secret (for example `password`, `secret`, `community`
+communities and SNMPv3 keys, 802.1X RADIUS secrets), the Cumulus Linux 5.x NVUE `nv set` commands, and the
+`snmpd.conf` and `/etc/tacplus_servers` syntax, JSON output is covered on every platform: the value under a key that
+names a secret (for example `password`, `secret`, `community`
 or `psk`, or any key containing `key` or `md5`, such as `tacacsKey` or `keyMaterial`) is replaced, including every key
 and value nested under such a key. The value is replaced whatever its form: a JSON string or number, a bare word that is
 not JSON, or a single-quoted string as in Python output; only `true`, `false` and `null` (and Python's `True`, `False`
 and `None`) are kept. Only `keyId`, `keychain`, `keyChainName`, `keyType` and `keyAlgorithm` are kept, since they name a
 key rather than hold it. BGP community values in JSON output (for example `show ip bgp … | json` or `net show bgp …
-json`) are therefore hashed, because `community` is a secret key name; text output keeps them. The `run_ping` and
+json`) are therefore hashed, because `community` is a secret key name. On Cumulus Linux 5.x, text rows labelled with a
+community name (such as `Communities: 65000:100 65000:200`) are hashed too; on other platforms text output keeps them,
+apart from the first value of a `Community:` row, which has the shape of `show snmp community` output. The NVUE secrets
+on Cumulus Linux 5.x are covered by name. In output, everything labelled with a secret name (including SNMP
+communities, which NVUE keeps in path names such as `readonly-community`) is hashed: the values of a row, everything
+under a YAML key (a block scalar, an inline list item such as `- password: …` and a list at the key's indent included),
+a section under a title line, and a table column whose header holds a secret name. In `nv set` lines, the value of a
+secret attribute is hashed: a secret path word, a word containing `password`, `secret` or `passphrase`, a word ending
+in `-key` (other than `message-digest-key` and `authorized-key`, which take an ID or a public key name) or `psk`, and
+`value` after a `key` word, as in an NTP authentication key (`key <id> value <secret>`). Object names and attributes
+that merely contain `key`, `community` or `md5`, such as a community list, keep their values. The value is hashed as
+the whole shell word, so quotes and escaped spaces cannot leave part of it visible; a plain quoted value is hashed
+without its quotes, so it gets the same token as in a row or JSON. These NVUE rules apply to `cumulus5x` output only,
+since their secret names are too broad for other platforms' output. NVUE masks secrets
+itself as `*` (before 5.15) or `$nvsec$…` (5.15 and later). A bare `*` is left as it is: it reveals nothing, and
+hashing it would give every masked value, such as every user's `hashed-password`, the same token, as if the secrets
+were identical. A `$nvsec$…` value differs per secret and is hashed. A secret in configuration snippet
+text (raw file contents in `get_config` output) has no name next to it and can appear in clear text. The `run_ping` and
 `run_traceroute` tools are not affected — their output contains no sensitive values.
 
 Each secret is replaced with a token of the form `[h:<12 hex digits>]`: a
