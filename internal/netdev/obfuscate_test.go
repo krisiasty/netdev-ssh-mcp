@@ -245,7 +245,6 @@ func TestObfuscateNVUEHidesSecrets(t *testing.T) {
 		{"nvue trap community-password", `nv set system snmp-server trap-destination 10.0.0.1 community-password <<FAKEtrap>> version 2c`},
 		{"nvue snmp v3 user", `nv set system snmp-server username monitor auth-sha <<FAKEauth>> encrypt-aes <<FAKEpriv>>`},
 		{"nvue undocumented password name", `nv set system ldap bind-password <<FAKEldap>>`},
-		{"nvue table password row", `password             <<*>>            <<*>>`},
 		{"nvue table bracket row", `[readonly-community]  <<FAKEro>>`},
 		{"nvue table plain row", `readonly-community   <<FAKEro2>>`},
 		{"nvue table md5-key row", `md5-key  <<$nvsec$FAKE01ab>>`},
@@ -296,6 +295,30 @@ func TestObfuscateNVUEHidesSecrets(t *testing.T) {
 		{"nvue yaml ntp key", "key:\n  <<1>>:\n    <<value>>: <<FAKEntp>>\nserver:\n  pool.ntp.org: {}"},
 	}
 	checkHidden(t, deviceTypeCumulus5x, tests)
+}
+
+// TestObfuscateNVUEKeepsMask checks that NVUE's own mask for a hidden value,
+// "*", stays as it is on cumulus5x wherever it appears, as seen on a 5.11
+// switch, and that anything longer is still hashed.
+func TestObfuscateNVUEKeepsMask(t *testing.T) {
+	checkHidden(t, deviceTypeCumulus5x, []hiddenCase{
+		{"nv set quoted", `nv set system aaa user cumulus hashed-password '*'`},
+		{"nv set double-quoted", `nv set system aaa user cumulus hashed-password "*"`},
+		{"nv set bare", `nv set system aaa user cumulus hashed-password *`},
+		{"table row", `password             *            *`},
+		{"yaml", "hashed-password: '*'\nrole: system-admin"},
+		{"json", `{"hashed-password": "*", "role": "system-admin"}`},
+		{"two stars", `nv set system aaa user cumulus hashed-password '<<**>>'`},
+		{"star prefix", `nv set system aaa radius server 10.0.0.9 secret <<*FAKE>>`},
+		{"mask then secret", "password  *  <<FAKEapplied>>"},
+	})
+	// Every platform but cumulus5x still hashes it.
+	checkHidden(t, deviceTypeEOS, []hiddenCase{
+		{"json", `{"password": "<<*>>"}`},
+	})
+	if _, hashed, err := obfuscate(deviceTypeCumulus5x, "nv set system aaa user cumulus hashed-password '*'"); err != nil || hashed {
+		t.Errorf("obfuscate(mask) hashed = %v, err = %v; want false, nil, so no ephemeral-key notice follows", hashed, err)
+	}
 }
 
 // TestObfuscateNVUEOnlyOnCumulus5x checks that the NVUE passes, whose secret

@@ -133,8 +133,8 @@ Known limits of the Cumulus Linux support:
 - Only the `ping` and `traceroute` VRF handling has been checked on a real
   Cumulus Linux 4.3 switch; the rest of the support is built from vendor
   documentation and sample output.
-- The Cumulus Linux 5.x support is preliminary: it is built from NVIDIA's documentation only and has not been tested on
-  a 5.x switch.
+- The Cumulus Linux 5.x support is preliminary: it is built from NVIDIA's documentation and has been tested on one
+  Cumulus Linux 5.11 switch only.
 - On Cumulus Linux 5.x, `get_config` output can include configuration snippet text (raw file contents) whose secrets
   have no name next to them, so obfuscation cannot recognise them and they can appear in clear text.
 

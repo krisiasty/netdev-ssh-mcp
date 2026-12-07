@@ -208,8 +208,8 @@ by spaces. The server appends `2>&1` itself. `nv set`, `nv config` (other than t
   of only the exit status.
   Terminal escape sequences (colour, bold) are removed from `nv` output.
 
-> **Preliminary.** The Cumulus Linux 5.x support is built from NVIDIA's documentation and has not been tested on a 5.x
-> switch.
+> **Preliminary.** The Cumulus Linux 5.x support is built from NVIDIA's documentation and has been tested on one
+> Cumulus Linux 5.11 switch only.
 
 On the other platforms, the command must be a single line holding a single command (no `;`), must start with the
 verb in lower case (`show`, or `get` or `show` on FortiOS), and may not use `<` or `>` redirection. Words are
@@ -833,7 +833,9 @@ that merely contain `key`, `community` or `md5`, such as a community list, keep 
 the whole shell word, so quotes and escaped spaces cannot leave part of it visible; a plain quoted value is hashed
 without its quotes, so it gets the same token as in a row or JSON. These NVUE rules apply to `cumulus5x` output only,
 since their secret names are too broad for other platforms' output. NVUE masks secrets
-itself as `*` (before 5.15) or `$nvsec$…` (5.15 and later); both are hashed anyway. A secret in configuration snippet
+itself as `*` (before 5.15) or `$nvsec$…` (5.15 and later). A bare `*` is left as it is: it reveals nothing, and
+hashing it would give every masked value, such as every user's `hashed-password`, the same token, as if the secrets
+were identical. A `$nvsec$…` value differs per secret and is hashed. A secret in configuration snippet
 text (raw file contents in `get_config` output) has no name next to it and can appear in clear text. The `run_ping` and
 `run_traceroute` tools are not affected — their output contains no sensitive values.
 

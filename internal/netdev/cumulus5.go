@@ -422,6 +422,21 @@ func nvueRowSpans(line string, words [][]int, offset int) []span {
 	return spans
 }
 
+// nvueMask is how NVUE before 5.15 shows a value it keeps hidden, such as
+// every hashed-password in "nv config show". The mask reveals nothing, and
+// hashing it would give every masked value the same token, as if the secrets
+// were identical.
+const nvueMask = "*"
+
+// isNVUEMask reports whether v, the text of a secret span, is nvueMask, bare
+// or in one pair of quotes, as an "nv set" value or a JSON string may be.
+func isNVUEMask(v string) bool {
+	if len(v) == len(nvueMask)+2 && (v[0] == '\'' || v[0] == '"') && v[len(v)-1] == v[0] {
+		v = v[1 : len(v)-1]
+	}
+	return v == nvueMask
+}
+
 // ansiRe matches a CSI sequence: ESC [, parameters, then a final byte.
 var ansiRe = regexp.MustCompile("\x1b\\[[0-?]*[ -/]*[@-~]")
 

@@ -240,7 +240,8 @@ func SetObfuscationKey(raw []byte, source string) {
 // Supports Arista EOS, Cisco NX-OS, Cisco IOS/IOS-XE, Juniper JunOS, FortiOS, Cumulus Linux 4.x (NCLU) and
 // Cumulus Linux 5.x (NVUE) syntax, and JSON output on every platform. On
 // cumulus5x (dt) it also runs the NVUE passes for "nv set" lines, rows and
-// YAML-like map output, which are too broad for other platforms' output.
+// YAML-like map output, which are too broad for other platforms' output, and
+// leaves NVUE's own mask for a hidden value unhashed (isNVUEMask).
 func obfuscate(dt deviceType, text string) (out string, hashed bool, err error) {
 	if !Obfuscate {
 		return text, false, nil
@@ -262,6 +263,9 @@ func obfuscate(dt deviceType, text string) (out string, hashed bool, err error) 
 			spans = append(spans, nvue.lineSpans(line, offset)...)
 		}
 		offset += len(line) + 1
+	}
+	if nvue != nil {
+		spans = slices.DeleteFunc(spans, func(sp span) bool { return isNVUEMask(text[sp.start:sp.end]) })
 	}
 	out, hashed = hashSpans(text, spans)
 	return out, hashed, nil
