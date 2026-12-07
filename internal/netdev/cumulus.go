@@ -9,11 +9,11 @@ import (
 	"github.com/krisiasty/netdev-ssh-mcp/internal/sshclient"
 )
 
-// cumulusMergeStderr is appended to every command built for Cumulus Linux 4.x.
-// NCLU's error stream is undocumented, so stderr is merged into stdout to make
-// sure it reaches obfuscation. Apart from the single quotes get_logs puts
-// around a validated, quote-free --since value (buildLogsCommand), it is the
-// only shell syntax the server adds.
+// cumulusMergeStderr is appended to every command built for Cumulus Linux 4.x
+// and 5.x. The error streams of NCLU and NVUE are undocumented, so stderr is
+// merged into stdout to make sure it reaches obfuscation. Apart from the
+// single quotes get_logs puts around a validated, quote-free --since value
+// (buildLogsCommand), it is the only shell syntax the server adds.
 const cumulusMergeStderr = " 2>&1"
 
 // On Cumulus Linux, ping and traceroute are wrapped by vrf-wrapper.sh, which
@@ -27,10 +27,10 @@ const (
 	cumulusNoVRFSwitch = "--no-vrf-switch"
 )
 
-// cumulusWordChars is what each word of a Cumulus "net show" command may
-// contain. An SSH exec request is run by bash on Cumulus, so every shell
-// metacharacter (quotes, $, ;, &, |, <, >, parentheses, globs, ~, !, #, =)
-// must be excluded, along with whitespace other than ' '.
+// cumulusWordChars is what each word of a Cumulus "net show" or "nv show"
+// command may contain. An SSH exec request is run by bash on Cumulus, so every
+// shell metacharacter (quotes, $, ;, &, |, <, >, parentheses, globs, ~, !, #,
+// =) must be excluded, along with whitespace other than ' '.
 var cumulusWordChars = newWordClass("._:/,@%-")
 
 // cumulusBlockedFamilies are NCLU "net show" sub-commands that return

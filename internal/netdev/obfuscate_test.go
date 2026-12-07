@@ -293,8 +293,31 @@ func TestObfuscateNVUEHidesSecrets(t *testing.T) {
 		{"nvue section", "readonly-community\n====\n    <<Community>>  <<Access>>\n    ---------  ------\n    <<FAKEpub>>    <<any>>\n\nlistening-address\n====\n    localhost"},
 		{"nvue table secret column", "Hostname   Port  Secret\n---------  ----  ------\n10.0.0.9   1812  <<FAKE6>>\n10.0.0.10  1812  <<FAKE7>> <<x>>\n\nAddress  Port\n-------  ----\n10.0.0.1 161"},
 		{"nvue yaml ntp key", "key:\n  <<1>>:\n    <<value>>: <<FAKEntp>>\nserver:\n  pool.ntp.org: {}"},
+		// Attribute names that start with a secret word.
+		{"nvue readonly-community-v6 quoted", `nv set system snmp-server readonly-community-v6 '<<FAKE my comm>>' access any`},
+		{"nvue readwrite-community-v6", `nv set system snmp-server readwrite-community-v6 <<FAKErw6>> access any`},
+		// Further values of a row printed under its empty label.
+		{"nvue row continuation", "readonly-community  <<FAKEpublic>>\n                    <<FAKEprivate>>\nlistening-address   localhost"},
+		{"nvue row continuation later column", "readonly-community               <<FAKEpub>>\n                                 <<FAKEpriv>>\n  access                         any"},
+		// A table goes on across a blank line while its rows line up.
+		{"nvue table after blank line", "Server   Port  Secret\n-------  ----  ------\n1.1.1.1  1812  <<FAKEabc>>\n\n1.1.1.2  1812  <<FAKEdef>>\n\nAddress  Port\n-------  ----\n10.0.0.1 161"},
 	}
 	checkHidden(t, deviceTypeCumulus5x, tests)
+}
+
+// TestObfuscateNVUEQuotedSetValueToken checks that a quoted "nv set" value
+// that a platform pattern also matches hashes to the same token as the same
+// secret shown unquoted in JSON or a row, with no stray quote left inside it.
+func TestObfuscateNVUEQuotedSetValueToken(t *testing.T) {
+	checkHidden(t, deviceTypeCumulus5x, []hiddenCase{
+		{"bgp neighbor password", `nv set vrf default router bgp neighbor 10.0.0.1 password '<<FAKEabc>>'`},
+		{"bgp neighbor password double", `nv set vrf default router bgp neighbor 10.0.0.1 password "<<FAKEabc>>"`},
+		{"readonly-community", `nv set system snmp-server readonly-community '<<FAKE my comm>>' access any`},
+		{"community-password", `nv set system snmp-server trap-destination 10.0.0.1 community-password '<<FAKEtrap>>' version 2c`},
+		{"snmp v3 user", `nv set system snmp-server username monitor auth-sha '<<FAKEauth>>' encrypt-aes '<<FAKEpriv>>'`},
+		{"json", `{"password": "<<FAKEabc>>", "readonly-community": "<<FAKE my comm>>"}`},
+		{"row", `password  <<FAKEabc>>`},
+	})
 }
 
 // TestObfuscateNVUEKeepsMask checks that NVUE's own mask for a hidden value,
@@ -642,7 +665,7 @@ func TestServerInstructions(t *testing.T) {
 }
 
 func TestIsCumulus5SecretWord(t *testing.T) {
-	for _, w := range []string{"password", "READONLY-COMMUNITY", "enable-password", "md5-key", "shared-secret"} {
+	for _, w := range []string{"password", "READONLY-COMMUNITY", "enable-password", "md5-key", "shared-secret", "readonly-community-v6", "readwrite-community-v6", "psk", "passphrase"} {
 		if !isCumulus5SecretWord(w) {
 			t.Errorf("isCumulus5SecretWord(%q) = false, want true", w)
 		}

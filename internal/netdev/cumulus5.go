@@ -17,32 +17,67 @@ import (
 var cumulus5RefusedPathWords = []string{
 	"readonly-community", "readwrite-community", "community-password",
 	"auth-md5", "auth-sha", "encrypt-aes", "encrypt-des",
-	"password", "hashed-password", "secret", "md5-key",
+	"password", "hashed-password", "secret", "md5-key", "psk", "passphrase",
 }
 
 // isCumulus5SecretWord reports whether the word w of an "nv set" line names a
-// secret: it is one of cumulus5RefusedPathWords or contains "password" or
-// "secret", compared lower-cased. Unlike isCumulus5RefusedPathWord it does not
-// match a prefix of those words.
+// secret: it contains "password" or "secret", or starts with one of
+// cumulus5RefusedPathWords, such as "readonly-community-v6", compared
+// lower-cased. Unlike isCumulus5RefusedPathWord it does not match an
+// abbreviation of those words.
 func isCumulus5SecretWord(w string) bool {
 	lower := strings.ToLower(w)
-	return slices.Contains(cumulus5RefusedPathWords, lower) ||
-		strings.Contains(lower, "password") || strings.Contains(lower, "secret")
+	return strings.Contains(lower, "password") || strings.Contains(lower, "secret") ||
+		slices.ContainsFunc(cumulus5RefusedPathWords, func(r string) bool { return strings.HasPrefix(lower, r) })
 }
 
 // isCumulus5RefusedPathWord reports whether the NVUE path word w points into a
-// secret: it contains "password" or "secret", abbreviates one of
-// cumulus5RefusedPathWords (NVUE expands an unambiguous prefix), or starts with
-// one, such as "readonly-community-v6". It is deliberately broad: a user's
-// object name such as "secretary", or a non-secret word such as "community"
-// that abbreviates "community-password", is refused too, since the path alone
-// cannot tell them apart from a secret (fail closed).
+// secret: it contains "password", "secret" or "passphrase", abbreviates one of
+// cumulus5RefusedPathWords (NVUE expands an unambiguous prefix), starts with
+// one, such as "readonly-community-v6", or names a key (isCumulus5KeyPathWord).
+// It is deliberately broad: a user's object name such as "secretary", or a
+// non-secret word such as "community" that abbreviates "community-password",
+// is refused too, since the path alone cannot tell them apart from a secret
+// (fail closed).
 func isCumulus5RefusedPathWord(w string) bool {
 	lower := strings.ToLower(w)
-	return strings.Contains(lower, "password") || strings.Contains(lower, "secret") ||
+	return strings.Contains(lower, "password") || strings.Contains(lower, "secret") || strings.Contains(lower, "passphrase") ||
 		slices.ContainsFunc(cumulus5RefusedPathWords, func(r string) bool {
 			return strings.HasPrefix(r, lower) || strings.HasPrefix(lower, r)
-		})
+		}) ||
+		isCumulus5KeyPathWord(lower)
+}
+
+// cumulus5SecretLastParts are the last parts of a hyphenated NVUE word, after
+// its final '-', that make the word name a secret, as in "pre-shared-key",
+// "ike-psk" or "shared-secret". isNVUESetSecretName hashes the value after
+// such a word in an "nv set" line, so "nv show" must not print it as a bare
+// leaf value, which carries no label for the obfuscator to recognise.
+var cumulus5SecretLastParts = []string{"key", "psk", "passphrase", "password", "secret"}
+
+// isCumulus5KeyPathWord reports whether the lower-cased NVUE path word w ends
+// in a part, after its final '-', that is one of cumulus5SecretLastParts or
+// abbreviates one ("pre-shared-k", "shared-sec"), since NVUE expands an
+// unambiguous prefix. The key ID words nvueSetIDKeys and their abbreviations
+// are allowed.
+func isCumulus5KeyPathWord(w string) bool {
+	i := strings.LastIndexByte(w, '-')
+	if i < 0 || i == len(w)-1 {
+		return false
+	}
+	last := w[i+1:]
+	if !slices.ContainsFunc(cumulus5SecretLastParts, func(p string) bool { return strings.HasPrefix(p, last) }) {
+		return false
+	}
+	return !slices.ContainsFunc(nvueSetIDKeys, func(k string) bool { return strings.HasPrefix(k, w) })
+}
+
+// isCumulus5DotSegment reports whether the path segment seg is made of dots
+// only, such as "." or "..". NVUE or its HTTP client may resolve one against
+// the segments before it, so it is refused (fail closed): "interface .." could
+// otherwise reach the root, which the checks on literal segments do not see.
+func isCumulus5DotSegment(seg string) bool {
+	return strings.Trim(seg, ".") == ""
 }
 
 // normalizeCumulus5Command verifies that command (already trimmed) is a single
@@ -64,9 +99,17 @@ func normalizeCumulus5Command(command string) (string, error) {
 			return "", fmt.Errorf("only '-o json' at the end of the command is accepted as an option")
 		}
 	}
+	// A percent-encoded word ("%2e%2e", "readonly%2dcommunity") could be
+	// decoded into one the checks below refuse.
+	if slices.ContainsFunc(path, func(w string) bool { return strings.Contains(w, "%") }) {
+		return "", fmt.Errorf("'%%' is not accepted in an nv show path")
+	}
 	segs := cumulus5PathSegments(path)
+	if i := slices.IndexFunc(segs, isCumulus5DotSegment); i >= 0 {
+		return "", fmt.Errorf("the path word %q is a relative path segment, which is not accepted", segs[i])
+	}
 	if i := slices.IndexFunc(segs, isCumulus5RefusedPathWord); i >= 0 {
-		return "", fmt.Errorf("the path word %q may show a secret (a word containing 'password' or 'secret', or a secret NVUE word or an abbreviation of one); "+
+		return "", fmt.Errorf("the path word %q may show a secret (a word containing 'password' or 'secret', a secret NVUE word or key, or an abbreviation of one); "+
 			"use the get_config tool, or show the parent path with -o json", segs[i])
 	}
 	if isCumulus5NTPKeyPath(segs) {
@@ -166,20 +209,35 @@ type nvueScanner struct {
 	// dashes; both are nil outside a table with a secret column.
 	colStarts []int
 	secretCol []bool
+	// tableGap is set when a blank line follows a row of a table with a
+	// secret column; the next non-blank line decides whether the table goes on.
+	tableGap bool
+	// rowCol is the offset of the first value of an open secret row, whose
+	// values may go on in the lines below, or -1.
+	rowCol int
 }
 
 func newNVUEScanner() *nvueScanner {
-	return &nvueScanner{secretIndent: -1}
+	return &nvueScanner{secretIndent: -1, rowCol: -1}
 }
 
-// lineSpans returns the spans the NVUE passes find in line, offset by the
-// line's position in the text.
-func (s *nvueScanner) lineSpans(line string, offset int) []span {
+// lineSpans returns the spans the NVUE passes find in line, together with the
+// platform spans the line patterns found in it, all offset by the line's
+// position in the text. A platform span that lies inside the value of a
+// secret attribute of an "nv set" line is dropped: the NVUE span for that
+// value hashes it without its quotes, so it gets the same token as in a row or
+// in JSON, and a platform span merged into it, such as a "(\S+)" capture that
+// starts with the opening quote, would change that token.
+func (s *nvueScanner) lineSpans(line string, offset int, platform []span) []span {
 	words := nvueWordPattern.FindAllStringIndex(line, -1)
-	spans := s.yamlSpans(line, words, offset)
+	cmd, values := nvueCommandSpans(line, words, offset)
+	spans := slices.DeleteFunc(platform, func(p span) bool {
+		return slices.ContainsFunc(values, func(v span) bool { return p.start >= v.start && p.end <= v.end })
+	})
+	spans = append(spans, s.yamlSpans(line, words, offset)...)
 	spans = append(spans, s.tableSpans(line, words, offset)...)
-	spans = append(spans, nvueCommandSpans(line, words, offset)...)
-	spans = append(spans, nvueRowSpans(line, words, offset)...)
+	spans = append(spans, cmd...)
+	spans = append(spans, s.rowSpans(line, words, offset)...)
 	if len(words) > 0 {
 		s.prevLine, s.prevWords = line, words
 	}
@@ -225,13 +283,13 @@ func shellWordEnd(line string, start int) int {
 
 // nvueCommandSpans returns a span for the value after every secret attribute
 // (isNVUESetSecretName) of an "nv set" line, such as "nv set system aaa radius
-// server 10.0.0.9 secret <value>". words are the line's word offsets
+// server 10.0.0.9 secret <value>", and in values the extent of each value's
+// whole shell word, quotes included. words are the line's word offsets
 // (nvueWordPattern), and spans are offset by the line's position in the text.
-func nvueCommandSpans(line string, words [][]int, offset int) []span {
+func nvueCommandSpans(line string, words [][]int, offset int) (spans, values []span) {
 	if len(words) < 3 || line[words[0][0]:words[0][1]] != "nv" || line[words[1][0]:words[1][1]] != "set" {
-		return nil
+		return nil, nil
 	}
-	var spans []span
 	for i := 2; i+1 < len(words); i++ {
 		if !isNVUESetSecretName(line, words, i) {
 			continue
@@ -245,6 +303,7 @@ func nvueCommandSpans(line string, words [][]int, offset int) []span {
 			end--
 		}
 		spans = append(spans, shellValueSpan(line, start, end, offset))
+		values = append(values, span{start: offset + start, end: offset + end})
 		// A one-word value may be an attribute instead, after an object name
 		// taken for one ("user secretary password <value>"), so the loop looks
 		// at it as a name too. The words inside a longer value are skipped.
@@ -255,7 +314,7 @@ func nvueCommandSpans(line string, words [][]int, offset int) []span {
 			}
 		}
 	}
-	return spans
+	return spans, values
 }
 
 // shellValueSpan returns the span of the shell word line[start:end]. A word
@@ -334,12 +393,16 @@ func (s *nvueScanner) yamlSpans(line string, words [][]int, offset int) []span {
 // secret column: one whose header, on the line above the table's rule of
 // dashes ("Hostname  Port  Secret" over "--------  ----  ------"), holds a
 // secret name. Columns start where the rule's dash runs start; a word belongs
-// to the column it starts in. The table ends at the first blank line.
+// to the column it starts in. A blank line does not end the table by itself:
+// the first non-blank line after it continues the table if it lines up with
+// the table's columns (isTableRow), and otherwise ends it.
 func (s *nvueScanner) tableSpans(line string, words [][]int, offset int) []span {
 	if len(words) == 0 {
-		s.colStarts, s.secretCol = nil, nil
+		s.tableGap = s.colStarts != nil
 		return nil
 	}
+	gap := s.tableGap
+	s.tableGap = false
 	if s.isTableRule(line, words) {
 		s.colStarts, s.secretCol = make([]int, len(words)), make([]bool, len(words))
 		for k, w := range words {
@@ -354,6 +417,9 @@ func (s *nvueScanner) tableSpans(line string, words [][]int, offset int) []span 
 			s.colStarts, s.secretCol = nil, nil
 		}
 		return nil
+	}
+	if gap && !s.isTableRow(line, words) {
+		s.colStarts, s.secretCol = nil, nil
 	}
 	var spans []span
 	for _, w := range words {
@@ -382,6 +448,22 @@ func (s *nvueScanner) isTableRule(line string, words [][]int) bool {
 	return long
 }
 
+// isTableRow reports whether line, with its words, lines up with the open
+// table's columns: no word is a rule, and every word starts where a column
+// starts or one space after the word before it, as the second word of a cell
+// does. A header or title of other output after a blank line does not.
+func (s *nvueScanner) isTableRow(line string, words [][]int) bool {
+	for k, w := range words {
+		if isRule(line[w[0]:w[1]]) {
+			return false
+		}
+		if !slices.Contains(s.colStarts, w[0]) && (k == 0 || w[0] != words[k-1][1]+1) {
+			return false
+		}
+	}
+	return true
+}
+
 // column returns the index of the table column that offset pos falls in.
 func (s *nvueScanner) column(pos int) int {
 	k := 0
@@ -391,7 +473,7 @@ func (s *nvueScanner) column(pos int) int {
 	return k
 }
 
-// nvueRowSpans returns a span for every word after the first when the first
+// rowSpans returns a span for every word after the first when the first
 // word, without surrounding brackets and a trailing colon, names a secret (see
 // isNVUESecretName), and the line has the shape of an NVUE row: the first
 // word is bracketed or ends in a colon ("[readonly-community] value",
@@ -399,8 +481,22 @@ func (s *nvueScanner) column(pos int) int {
 // a table ("password  *  *"). Other lines, such as "password 3 <value>" or
 // 'secret "<value>"; ## note', are left to the platform patterns, so their
 // trailing words stay readable, as does a single-spaced "key chain KC1".
+// A secret row stays open for the lines below it whose first word starts at
+// or after the row's first value, where NVUE prints the further values of a
+// list under an empty label; every word of those lines is a secret too. The
+// first blank line or line starting further left ends it.
 // words are the line's word offsets (nvueWordPattern).
-func nvueRowSpans(line string, words [][]int, offset int) []span {
+func (s *nvueScanner) rowSpans(line string, words [][]int, offset int) []span {
+	if len(words) == 0 {
+		s.rowCol = -1
+		return nil
+	}
+	if s.rowCol >= 0 {
+		if words[0][0] >= s.rowCol {
+			return allWordSpans(words, offset)
+		}
+		s.rowCol = -1
+	}
 	if len(words) < 2 {
 		return nil
 	}
@@ -415,8 +511,15 @@ func nvueRowSpans(line string, words [][]int, offset int) []span {
 	if !rowShaped {
 		return nil
 	}
-	spans := make([]span, 0, len(words)-1)
-	for _, w := range words[1:] {
+	s.rowCol = words[1][0]
+	return allWordSpans(words[1:], offset)
+}
+
+// allWordSpans returns a span for every word, as found, offset by the line's
+// position in the text.
+func allWordSpans(words [][]int, offset int) []span {
+	spans := make([]span, 0, len(words))
+	for _, w := range words {
 		spans = append(spans, span{start: offset + w[0], end: offset + w[1]})
 	}
 	return spans

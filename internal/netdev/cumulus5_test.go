@@ -105,6 +105,31 @@ func TestNormalizeCumulus5Command(t *testing.T) {
 		{command: "nv show service/ntp/default/key/1", wantErr: "NTP authentication keys"},
 		{command: "nv show service ntp mgmt server", want: "nv show service ntp mgmt server 2>&1"},
 		{command: "nv show service ntp mgmt -o json", want: "nv show service ntp mgmt -o json 2>&1"},
+
+		// Dot segments could resolve to a path the literal checks do not see,
+		// and a percent-encoded word could decode to one they refuse.
+		{command: "nv show . -o json", wantErr: "relative path segment"},
+		{command: "nv show ./ -o json", wantErr: "relative path segment"},
+		{command: "nv show interface .. -o json", wantErr: "relative path segment"},
+		{command: "nv show interface/../system/config", wantErr: "relative path segment"},
+		{command: "nv show interface ...", wantErr: "relative path segment"},
+		{command: "nv show interface %2e%2e -o json", wantErr: "'%' is not accepted"},
+		{command: "nv show system snmp-server readonly%2dcommunity", wantErr: "'%' is not accepted"},
+
+		// Leaves whose "nv set" value obfuscation hashes, and abbreviations of them.
+		{command: "nv show x passphrase", wantErr: "secret"},
+		{command: "nv show x key-passphrase", wantErr: "secret"},
+		{command: "nv show x psk", wantErr: "secret"},
+		{command: "nv show x ike-psk", wantErr: "secret"},
+		{command: "nv show x ike-ps", wantErr: "secret"},
+		{command: "nv show x pre-shared-key", wantErr: "secret"},
+		{command: "nv show x pre-shared-k", wantErr: "secret"},
+		{command: "nv show x private-key", wantErr: "secret"},
+		{command: "nv show system aaa tacacs shared-sec", wantErr: "secret"},
+		{command: "nv show x bind-pass", wantErr: "secret"},
+		{command: "nv show interface swp1 router ospf authentication message-digest-key", want: "nv show interface swp1 router ospf authentication message-digest-key 2>&1"},
+		{command: "nv show interface swp1 router ospf authentication message-digest-k", want: "nv show interface swp1 router ospf authentication message-digest-k 2>&1"},
+		{command: "nv show system aaa user admin ssh authorized-key", want: "nv show system aaa user admin ssh authorized-key 2>&1"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.command, func(t *testing.T) {

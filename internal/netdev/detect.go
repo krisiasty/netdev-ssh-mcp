@@ -430,7 +430,7 @@ const syntaxCheckLines = 10
 // from the start of a successful command's output, or from the output kept
 // in a failed command's error. That output is only classified here; it is
 // never shown to the caller, because it is untrusted and can hold secrets.
-// On cumulus5x, runDeviceCommand has already stripped ANSI escapes from both.
+// On cumulus5x, runOn has already stripped ANSI escapes from both (cumulus5Output).
 func rejectedSyntax(output string, runErr error) bool {
 	if looksLikeSyntaxError(firstLines(output, syntaxCheckLines)) {
 		return true

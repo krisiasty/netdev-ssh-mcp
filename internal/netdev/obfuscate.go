@@ -258,10 +258,11 @@ func obfuscate(dt deviceType, text string) (out string, hashed bool, err error) 
 	spans := append(jsonSpans(text), textSpans(text)...)
 	offset := 0
 	for line := range strings.SplitSeq(text, "\n") {
-		spans = append(spans, lineSpans(line, offset)...)
+		platform := lineSpans(line, offset)
 		if nvue != nil {
-			spans = append(spans, nvue.lineSpans(line, offset)...)
+			platform = nvue.lineSpans(line, offset, platform)
 		}
+		spans = append(spans, platform...)
 		offset += len(line) + 1
 	}
 	if nvue != nil {
