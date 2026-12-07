@@ -157,7 +157,7 @@ func TestStripANSI(t *testing.T) {
 	}
 }
 
-func TestRunDeviceCommandStripsANSIOnCumulus5x(t *testing.T) {
+func TestRunOnStripsANSIOnCumulus5x(t *testing.T) {
 	const coloured = "\x1b[1mpassword\x1b[0m  FAKE"
 	for _, tt := range []struct {
 		dt   deviceType
@@ -168,7 +168,7 @@ func TestRunDeviceCommandStripsANSIOnCumulus5x(t *testing.T) {
 		{deviceTypeEOS, coloured},
 	} {
 		stubRunCommand(t, coloured, &sshclient.CommandError{Command: "c", ExitStatus: 1, Output: []byte(coloured)})
-		out, err := runDeviceCommand(context.Background(), sshclient.ConnConfig{}, tt.dt, "c")
+		out, err := runOn(context.Background(), sshclient.ConnConfig{}, resolvedType{dt: tt.dt}, "", []string{"c"})
 		var cmdErr *sshclient.CommandError
 		if !errors.As(err, &cmdErr) {
 			t.Fatalf("%s: error = %v, want a CommandError", tt.dt, err)

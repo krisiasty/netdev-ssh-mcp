@@ -1,7 +1,6 @@
 package netdev
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"regexp"
@@ -453,15 +452,11 @@ func cumulus5CommandError(dt deviceType, err error) error {
 	return fmt.Errorf("%w; device output:\n%s", err, msg)
 }
 
-// runDeviceCommand runs command on the device. On cumulus5x it strips the
-// ANSI escapes nv prints for bold or colour from the output, and from the
-// output kept in a CommandError, so that obfuscation, syntax classification
-// and error output all see plain text.
-func runDeviceCommand(ctx context.Context, cfg sshclient.ConnConfig, dt deviceType, command string) (string, error) {
-	out, err := runCommand(ctx, cfg, command)
-	if dt != deviceTypeCumulus5x {
-		return out, err
-	}
+// cumulus5Output strips the ANSI escapes nv prints for bold or colour from
+// the output of a cumulus5x command, and from the output kept in a
+// CommandError, so that obfuscation, syntax classification and error output
+// all see plain text.
+func cumulus5Output(out string, err error) (string, error) {
 	var cmdErr *sshclient.CommandError
 	if errors.As(err, &cmdErr) {
 		cmdErr.Output = []byte(stripANSI(string(cmdErr.Output)))

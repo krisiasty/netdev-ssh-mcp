@@ -57,6 +57,14 @@ type resolvedType struct {
 	// The fields below are set only for detected types and are sanitized.
 	serverVersion string
 	version       string
+	// vdomMode is the FortiOS "Virtual domain configuration", such as
+	// "multiple" or "disable". It describes the device, not the account,
+	// so it can be cached per host.
+	vdomMode string
+	// currentVDOM is the FortiOS "Current virtual domain" this call's probe
+	// read. It depends on the account, so it is never cached: it is set only
+	// when source is sourceProbe.
+	currentVDOM string
 }
 
 // identClass groups SSH identification strings by what they reveal.
@@ -68,14 +76,20 @@ const (
 	identPKIX                     // Cisco NX-OS (PKIX-SSH)
 	identCisco                    // Cisco IOS / IOS-XE
 	identObfuscated               // FortiOS: a random token, or FortiSSH_x.y on older releases
-	identLinux                    // Debian or Ubuntu based; /etc/os-release tells Cumulus Linux 4.x from other distributions
+	identLinux                    // Debian or Ubuntu based; /etc/os-release tells Cumulus Linux 4.x and 5.x from other distributions
 	identCiscoBusiness            // Cisco Business switch OS, e.g. Catalyst 1200
 )
 
 var (
 	plainOpenSSHRe = regexp.MustCompile(`^OpenSSH_\d+(?:\.\d+)*(?:p\d+)?$`)
-	obfuscatedRe   = regexp.MustCompile(`^[A-Za-z0-9]{6,16}$`)
-	linuxDistroRe  = regexp.MustCompile(`(?i)\b(?:debian|ubuntu)\b`)
+	// The FortiOS random token can contain "_" and "-" as well as letters
+	// and digits, and its length varies: "S_vot", "pOn0cZbl" and
+	// "Zl-NBaulRz0maR" have all been seen. Identification strings of other
+	// platforms carry a version with a dot, or are matched before this. At
+	// least 4 characters are required, so a very short string is not taken
+	// for one.
+	obfuscatedRe  = regexp.MustCompile(`^[A-Za-z0-9_-]{4,32}$`)
+	linuxDistroRe = regexp.MustCompile(`(?i)\b(?:debian|ubuntu)\b`)
 )
 
 // classifyIdent classifies an SSH identification string such as
@@ -112,21 +126,23 @@ const (
 )
 
 // probeCommandFor returns the one command to run for an identification
-// class, chosen so the likely platform accepts it. Platforms that are known
-// to be unsupported get an error before anything runs: on the Cisco Business
-// switch OS an exec request hangs. A Linux system reaches a shell, so the
-// probe only reads /etc/os-release.
-func probeCommandFor(c identClass, serverVersion string) (string, error) {
+// class, chosen so the likely platform accepts it, and the terminal to
+// request for it (nil for none). Platforms that are known to be unsupported
+// get an error before anything runs: on the Cisco Business switch OS an exec
+// request hangs. A Linux system reaches a shell, so the probe only reads
+// /etc/os-release. The FortiOS probe's output can be long enough to page
+// (see terminalFor).
+func probeCommandFor(c identClass, serverVersion string) (string, *sshclient.Terminal, error) {
 	switch c {
 	case identLinux:
-		return probeOSRelease, nil
+		return probeOSRelease, nil, nil
 	case identCiscoBusiness:
-		return "", fmt.Errorf("%w: the SSH server %q is the Cisco Business switch OS (Catalyst 1200/1300, CBS), which does not answer SSH exec requests",
+		return "", nil, fmt.Errorf("%w: the SSH server %q is the Cisco Business switch OS (Catalyst 1200/1300, CBS), which does not answer SSH exec requests",
 			errUnsupportedPlatform, displayValue(serverVersion))
 	case identObfuscated:
-		return probeSystemStatus, nil
+		return probeSystemStatus, terminalFor(deviceTypeFortiOS), nil
 	default:
-		return probeShowVersion, nil
+		return probeShowVersion, nil, nil
 	}
 }
 
@@ -155,7 +171,8 @@ var probeMarkers = map[string][]platformMarker{
 		marker(deviceTypeIOS, `^\s*IOS \(tm\) `),
 	},
 	probeSystemStatus: {
-		marker(deviceTypeFortiOS, `^Version:\s+Forti\S+\s+v\d`),
+		// FortiOS writes its CLI prompt before the output, on the same line.
+		marker(deviceTypeFortiOS, `^(?:`+fortiOSPromptPattern+`)?Version:\s+Forti\S+\s+v\d`),
 	},
 }
 
@@ -166,7 +183,7 @@ var versionPatterns = map[deviceType]*regexp.Regexp{
 	deviceTypeJunos:     regexp.MustCompile(`(?m)^(?:Junos:\s+|JUNOS Software Release \[)([\w.()-]+)`),
 	deviceTypeNXOS:      regexp.MustCompile(`(?m)^\s*(?:NXOS|system):\s+version\s+([\w.()-]+)`),
 	deviceTypeIOS:       regexp.MustCompile(`(?m)^\s*(?:Cisco IOS(?: XE)? Software|IOS \(tm\)).*?Version\s+([\w.()-]+)`),
-	deviceTypeFortiOS:   regexp.MustCompile(`(?m)^Version:\s+Forti\S+\s+(v[\w.()-]+)`),
+	deviceTypeFortiOS:   regexp.MustCompile(`(?m)^(?:` + fortiOSPromptPattern + `)?Version:\s+Forti\S+\s+(v[\w.()-]+)`),
 	deviceTypeCumulus4x: osReleaseVersionRe,
 	deviceTypeCumulus5x: osReleaseVersionRe,
 }
@@ -231,6 +248,17 @@ func extractVersion(dt deviceType, output string) string {
 	return ""
 }
 
+// fortiOSStatusField returns the value re captures from FortiOS "get system
+// status" output, made safe to echo back, or "" when the field is missing.
+// vdomConfigRe gives the "Virtual domain configuration", currentVDOMRe the
+// "Current virtual domain".
+func fortiOSStatusField(re *regexp.Regexp, output string) string {
+	if m := re.FindStringSubmatch(output); m != nil {
+		return displayValue(m[1])
+	}
+	return ""
+}
+
 // displayValue makes a device-supplied value safe to echo back: control
 // characters are removed and the length is capped.
 func displayValue(s string) string {
@@ -276,6 +304,7 @@ func cachedType(key string) (resolvedType, bool) {
 }
 
 func storeType(key string, r resolvedType) {
+	r.currentVDOM = "" // depends on the account, so it is never cached
 	detectCache.Lock()
 	defer detectCache.Unlock()
 	detectCache.m[key] = cacheEntry{r: r, expires: now().Add(detectCacheTTL)}
@@ -306,7 +335,7 @@ func resolveDeviceType(ctx context.Context, cfg sshclient.ConnConfig, raw string
 		}
 	}
 
-	res, err := runProbe(ctx, cfg, func(serverVersion string) (string, error) {
+	res, err := runProbe(ctx, cfg, func(serverVersion string) (string, *sshclient.Terminal, error) {
 		return probeCommandFor(classifyIdent(serverVersion), serverVersion)
 	})
 	if errors.Is(err, errUnsupportedPlatform) {
@@ -341,6 +370,12 @@ func resolveDeviceType(ctx context.Context, cfg sshclient.ConnConfig, raw string
 		serverVersion: displayValue(res.ServerVersion),
 		version:       extractVersion(dt, res.Output),
 	}
+	if dt == deviceTypeFortiOS {
+		r.vdomMode = fortiOSStatusField(vdomConfigRe, res.Output)
+		// For this call only: storeType drops it, as it depends on the
+		// account.
+		r.currentVDOM = fortiOSStatusField(currentVDOMRe, res.Output)
+	}
 	storeType(key, r)
 	slog.Info("platform detected", "host", sanitizeLog(cfg.Host), "device_type", string(dt), "ssh_server", r.serverVersion) //nolint:gosec // G706: values are sanitized before logging
 	return r, nil
@@ -361,6 +396,7 @@ func resolveTarget(ctx context.Context, host string, port int, username, rawType
 	if !isCumulus(rt.dt) {
 		cfg.CheckServerVersion = refuseLinuxServer
 	}
+	cfg.Terminal = terminalFor(rt.dt)
 	return cfg, rt, nil
 }
 
@@ -432,6 +468,10 @@ func logFailure(ctx context.Context, tool string, err error, attrs ...any) {
 		slog.Info(tool+" cancelled by the client", attrs...)
 		return
 	}
+	if answerError(err) {
+		slog.Info(tool+": refused", append(attrs, "err", err)...)
+		return
+	}
 	if errors.Is(err, errUnsupportedPlatform) {
 		// The device was identified as one the device type does not
 		// support (refuseLinuxServer): an answer, not a failure. The
@@ -456,10 +496,13 @@ func detectedNotice(r resolvedType) string {
 	}
 }
 
-// explicitTypeHint suggests detection when a command the caller typed for an
-// explicit device_type was rejected as invalid syntax.
+// explicitTypeHint explains a command the caller typed for an explicit
+// device_type that the device rejected as invalid syntax. Usually the
+// command is wrong for that platform, so that comes first; a wrong
+// device_type is the less likely cause.
 func explicitTypeHint(r resolvedType) string {
-	return fmt.Sprintf("The device rejected the command syntax. If device_type=%s is not this device's platform, omit device_type to auto-detect it, or call detect_platform.", r.dt)
+	return fmt.Sprintf("The device rejected the command syntax: the command, or its arguments, may not be valid on %s in this form. "+
+		"If device_type=%s is not this device's platform, omit device_type to auto-detect it, or call detect_platform.", r.dt, r.dt)
 }
 
 // detectedRejectedNotice explains a rejected command after detection: the
@@ -499,11 +542,32 @@ func afterRun(cfg sshclient.ConnConfig, r resolvedType, output string, runErr er
 	return notices
 }
 
+// answer is an error that answers the call rather than reporting a failure
+// of the device or the connection, such as a vdom the device does not list
+// or output FortiOS paged. Such errors are logged at Info, and returned
+// without detection notices, which have nothing to do with them. Make them
+// with newAnswer where they arise.
+type answer struct{ msg string }
+
+func (a *answer) Error() string { return a.msg }
+
+// newAnswer returns an error that answers the call (see answer).
+func newAnswer(msg string) error { return &answer{msg: msg} }
+
+// answerError reports whether err, or an error it wraps, is an answer.
+func answerError(err error) bool {
+	var a *answer
+	return errors.As(err, &a)
+}
+
 // runError wraps a failed command, adding the same notice afterRun would
 // have appended to a successful result.
 func runError(ctx context.Context, tool string, cfg sshclient.ConnConfig, r resolvedType, err error) error {
-	if requestCancelled(ctx) {
-		// The caller has gone; a detection notice or hint means nothing.
+	if requestCancelled(ctx) || answerError(err) || errors.Is(err, errVDOMNotConfirmed) {
+		// The caller has gone, the error answers the call, or FortiOS did
+		// not confirm a VDOM switch (logged as a failure, as the tools'
+		// reading of FortiOS no longer matches the device): a detection
+		// notice or hint means nothing.
 		return fmt.Errorf("%s: %w", tool, err)
 	}
 	var extra []string

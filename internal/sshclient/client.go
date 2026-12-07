@@ -111,6 +111,22 @@ type ConnConfig struct {
 	// an error, the connection is closed and nothing runs. The string is
 	// chosen by the device and is untrusted. Probe does not call it.
 	CheckServerVersion func(serverVersion string) error
+	// Terminal, when set, requests a pseudo-terminal of that size for
+	// commands run by RunCommand and RunCommands. Probe takes its terminal
+	// from choose instead.
+	Terminal *Terminal
+}
+
+// Terminal is the size of a pseudo-terminal (PTY) to request before running
+// a command. Some devices page their output, even in an exec session, when
+// they do not know the terminal height: FortiOS writes "--More--", does not
+// wait, and ends the command a few pages in. A tall enough terminal leaves
+// nothing to page. The terminal is requested with echo and output
+// processing off, so output lines still end in "\n" alone, and stdin is
+// closed at once as without one. A server that refuses the request runs the
+// command without a terminal.
+type Terminal struct {
+	Rows, Cols int
 }
 
 // Options controls SSH host key handling and command timeouts.
@@ -242,25 +258,28 @@ type ProbeResult struct {
 }
 
 // Probe dials the SSH host and passes the server's identification string to
-// choose, which returns the command to run on the same connection. If choose
-// returns an error, Probe returns it without running anything; if it returns
-// "", Probe runs nothing. Cancelling ctx closes the connection and returns
-// ctx's error.
-func Probe(ctx context.Context, cfg ConnConfig, choose func(serverVersion string) (string, error)) (ProbeResult, error) {
-	client, addr, err := dial(ctx, cfg)
+// choose, which returns the command to run on the same connection and the
+// terminal to request for it (nil for none; cfg.Terminal is not used). If
+// choose returns an error, Probe returns it without running anything; if it
+// returns "", Probe runs nothing. Cancelling ctx closes the connection and
+// returns ctx's error.
+func Probe(ctx context.Context, cfg ConnConfig, choose func(serverVersion string) (string, *Terminal, error)) (ProbeResult, error) {
+	// Probe hands the server's identification to choose instead.
+	cfg.CheckServerVersion = nil
+	conn, err := Connect(ctx, cfg)
 	if err != nil {
 		return ProbeResult{}, err
 	}
-	defer func() { _ = client.Close() }()
+	defer func() { _ = conn.Close() }()
 
-	res := ProbeResult{ServerVersion: string(client.ServerVersion())}
-	cmd, err := choose(res.ServerVersion)
+	res := ProbeResult{ServerVersion: string(conn.client.ServerVersion())}
+	cmd, term, err := choose(res.ServerVersion)
 	if err != nil || cmd == "" {
 		return res, err
 	}
 	res.Command = cmd
 
-	out, err := runOnClient(ctx, client, addr, cmd, commandTimeout())
+	out, err := runOnClient(ctx, conn.client, conn.addr, cmd, term, commandTimeout())
 	res.Output = out
 	var exitErr *gossh.ExitError
 	if err != nil && !errors.As(err, &exitErr) {
@@ -270,19 +289,13 @@ func Probe(ctx context.Context, cfg ConnConfig, choose func(serverVersion string
 }
 
 func runSessionCommand(ctx context.Context, cfg ConnConfig, cmd string) (string, error) {
-	client, addr, err := dial(ctx, cfg)
+	conn, err := Connect(ctx, cfg)
 	if err != nil {
 		return "", err
 	}
-	defer func() { _ = client.Close() }()
+	defer func() { _ = conn.Close() }()
 
-	if cfg.CheckServerVersion != nil {
-		if err := cfg.CheckServerVersion(string(client.ServerVersion())); err != nil {
-			return "", fmt.Errorf("SSH server %s: %w", addr, err)
-		}
-	}
-
-	out, err := runOnClient(ctx, client, addr, cmd, commandTimeoutFor(cfg))
+	out, err := conn.Run(ctx, cmd)
 	if err != nil {
 		return "", err
 	}
@@ -346,8 +359,9 @@ func dial(ctx context.Context, cfg ConnConfig) (*gossh.Client, string, error) {
 // session and running the command take longer than timeout, the connection
 // is closed and ErrCommandTimeout is returned; if ctx is cancelled first, it
 // is closed and ctx's error is returned. On a non-zero exit status it
-// returns the output together with a *CommandError.
-func runOnClient(ctx context.Context, client *gossh.Client, addr, cmd string, timeout time.Duration) (string, error) {
+// returns the output together with a *CommandError. A non-nil term is
+// requested before the command runs (see Terminal).
+func runOnClient(ctx context.Context, client *gossh.Client, addr, cmd string, term *Terminal, timeout time.Duration) (string, error) {
 	// Start the limit before opening the session: a device can also stall
 	// on the session request. An already-cancelled ctx closes the client
 	// here, so NewSession fails without sending anything.
@@ -373,6 +387,9 @@ func runOnClient(ctx context.Context, client *gossh.Client, addr, cmd string, ti
 	var stderr bytes.Buffer
 	session.Stderr = &stderr
 
+	if term != nil {
+		requestTerminal(session, term)
+	}
 	out, err := session.Output(cmd)
 	if reason := stop(); reason != nil {
 		return "", limitErr(reason)
@@ -701,8 +718,9 @@ var placeholderHostKey = sync.OnceValue(func() gossh.PublicKey {
 
 // prohibitedHostKeyAlgorithms are never offered to a server, and keys of
 // these types are refused. DSA (ssh-dss) is limited to 1024-bit keys and
-// SHA-1 signatures and is cryptographically weak. The library's default
-// host key algorithms still include it, so HostKeyAlgorithms is always set.
+// SHA-1 signatures and is cryptographically weak. golang.org/x/crypto/ssh
+// dropped it in v0.59.0 and can no longer negotiate or parse it; the refusal
+// stays as a guard in case a library version that offers it is used.
 var prohibitedHostKeyAlgorithms = []string{gossh.InsecureKeyAlgoDSA, gossh.InsecureCertAlgoDSAv01} //nolint:staticcheck // SA1019: referenced only to refuse DSA.
 
 // sha1HostKeyAlgorithms sign with SHA-1. x/crypto drops them from its default
@@ -948,4 +966,15 @@ func lineMatchesHost(line, host string, port int) bool {
 	}
 
 	return false
+}
+
+// terminalModes turns off echo and output processing, so that output lines
+// end in "\n" alone rather than "\r\n".
+var terminalModes = gossh.TerminalModes{gossh.ECHO: 0, gossh.OPOST: 0, gossh.ONLCR: 0}
+
+// requestTerminal asks for a pseudo-terminal of term's size on session. If
+// the server refuses, the command runs without one: callers that depend on
+// it check the output (FortiOS output that still pages is refused there).
+func requestTerminal(session *gossh.Session, term *Terminal) {
+	_ = session.RequestPty("vt100", term.Rows, term.Cols, terminalModes)
 }
