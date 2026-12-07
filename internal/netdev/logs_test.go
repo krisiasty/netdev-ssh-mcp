@@ -121,6 +121,12 @@ func TestBuildLogsCommand(t *testing.T) {
 		{name: "unit case matters", dt: deviceTypeCumulus4x, unit: "FRR", since: "-1h", lines: 10, err: `unit "FRR" is not allowed on cumulus4x`},
 		{name: "lines not normalized", dt: deviceTypeCumulus4x, unit: "switchd", since: "-1h", err: "out of range"},
 		{name: "unit not on platform", dt: deviceTypeCumulus4x, unit: "sshd", since: "-1h", lines: 10, err: `unit "sshd" is not allowed on cumulus4x`},
+		{name: "cumulus5x", dt: deviceTypeCumulus5x, unit: "switchd", since: "-1h", lines: 50,
+			want: "journalctl -u switchd --since '-1h' --lines 50 --no-pager 2>&1"},
+		{name: "cumulus5x frr", dt: deviceTypeCumulus5x, unit: "frr", since: "today", lines: 10,
+			want: "journalctl -u frr --since 'today' --lines 10 --no-pager 2>&1"},
+		// nvued holds NVUE's change history, which the tools keep from the caller.
+		{name: "cumulus5x nvued", dt: deviceTypeCumulus5x, unit: "nvued", since: "-1h", lines: 10, err: `unit "nvued" is not allowed on cumulus5x`},
 		{name: "platform without units", dt: deviceTypeEOS, unit: "clagd", since: "-1h", err: "supports no log units on eos"},
 		{name: "unresolved", dt: "", unit: "clagd", since: "-1h", err: "not resolved"},
 		{name: "quote guard", dt: deviceTypeCumulus4x, unit: "clagd", since: "-1h'", lines: 10, err: "quotes"},
@@ -178,15 +184,27 @@ func TestGetLogsDefaults(t *testing.T) {
 }
 
 func TestGetLogsObfuscatesOutput(t *testing.T) {
-	stubRunCommand(t, "Nov 16 08:00:01 sw1 clagd[812]: loaded key\n-----BEGIN RSA PRIVATE KEY-----\nMIIFAKEKEYMATERIAL\n-----END RSA PRIVATE KEY-----\n", nil)
-	res, _, err := GetLogs(context.Background(), nil, GetLogsInput{
-		Host: "sw1", Username: "netops", DeviceType: "cumulus4x", Unit: "clagd",
-	})
-	if err != nil {
-		t.Fatalf("GetLogs() error = %v", err)
-	}
-	if text := strings.Join(resultTexts(res), "\n"); strings.Contains(text, "MIIFAKEKEYMATERIAL") {
-		t.Fatalf("result leaks the key: %q", text)
+	// Ordinary entries, in the short format journalctl prints on both
+	// versions, must stay readable; the private key must not.
+	const plain = "Dec 07 12:13:54 leaf01 switchd[1201]: hal_mlx_port.c:1234 swp1: link up\n" +
+		"Dec 07 12:13:55 leaf01 bgpd[2210]: [M59KS-A3ZXZ] BGP: neighbor 10.0.0.2 Up\n"
+	for _, dt := range []string{"cumulus4x", "cumulus5x"} {
+		t.Run(dt, func(t *testing.T) {
+			stubRunCommand(t, plain+"Nov 16 08:00:01 sw1 clagd[812]: loaded key\n-----BEGIN RSA PRIVATE KEY-----\nMIIFAKEKEYMATERIAL\n-----END RSA PRIVATE KEY-----\n", nil)
+			res, _, err := GetLogs(context.Background(), nil, GetLogsInput{
+				Host: "sw1", Username: "netops", DeviceType: dt, Unit: "clagd",
+			})
+			if err != nil {
+				t.Fatalf("GetLogs() error = %v", err)
+			}
+			text := strings.Join(resultTexts(res), "\n")
+			if strings.Contains(text, "MIIFAKEKEYMATERIAL") {
+				t.Fatalf("result leaks the key: %q", text)
+			}
+			if !strings.HasPrefix(text, plain) {
+				t.Fatalf("result = %q, want the plain entries unchanged", text)
+			}
+		})
 	}
 }
 
@@ -249,18 +267,41 @@ func TestGetLogsDetectedPlatformWithoutUnits(t *testing.T) {
 }
 
 func TestGetLogsDetectsCumulus(t *testing.T) {
+	for _, tt := range []struct{ fixture, dt string }{
+		{"cumulus43_os_release.txt", "cumulus4x"},
+		{"cumulus512_os_release.txt", "cumulus5x"},
+	} {
+		t.Run(tt.dt, func(t *testing.T) {
+			resetDetection(t)
+			runProbe = (&fakeProbe{ident: identCumulus, outputs: map[string]string{probeOSRelease: readFixture(t, tt.fixture)}}).probe
+			ran := stubRunCommand(t, "-- No entries --\n", nil)
+			res, _, err := GetLogs(context.Background(), nil, GetLogsInput{Host: "sw1", Username: "u", Unit: "switchd", Since: "today"})
+			if err != nil {
+				t.Fatalf("GetLogs() error = %v", err)
+			}
+			if want := "journalctl -u switchd --since 'today' --lines 1000 --no-pager 2>&1"; len(*ran) != 1 || (*ran)[0] != want {
+				t.Fatalf("ran %q, want [%q]", *ran, want)
+			}
+			if text := strings.Join(resultTexts(res), "\n"); !strings.Contains(text, "device_type: "+tt.dt+" (auto-detected") {
+				t.Fatalf("result = %q, want the detection notice", text)
+			}
+		})
+	}
+}
+
+// TestGetLogsCumulus5xRefusesNvuedBeforeConnecting checks that nvued, which no
+// platform allows, is refused before detection logs in to the device.
+func TestGetLogsCumulus5xRefusesNvuedBeforeConnecting(t *testing.T) {
 	resetDetection(t)
-	runProbe = (&fakeProbe{ident: identCumulus, outputs: map[string]string{probeOSRelease: readFixture(t, "cumulus43_os_release.txt")}}).probe
-	ran := stubRunCommand(t, "-- No entries --\n", nil)
-	res, _, err := GetLogs(context.Background(), nil, GetLogsInput{Host: "sw1", Username: "u", Unit: "switchd", Since: "today"})
-	if err != nil {
-		t.Fatalf("GetLogs() error = %v", err)
+	probe := &fakeProbe{ident: identCumulus}
+	runProbe = probe.probe
+	ran := stubRunCommand(t, "", nil)
+	_, _, err := GetLogs(context.Background(), nil, GetLogsInput{Host: "sw1", Username: "u", Unit: "nvued"})
+	if err == nil || !strings.Contains(err.Error(), `unit "nvued" is not allowed`) {
+		t.Fatalf("GetLogs() error = %v, want nvued refused", err)
 	}
-	if want := "journalctl -u switchd --since 'today' --lines 1000 --no-pager 2>&1"; len(*ran) != 1 || (*ran)[0] != want {
-		t.Fatalf("ran %q, want [%q]", *ran, want)
-	}
-	if text := strings.Join(resultTexts(res), "\n"); !strings.Contains(text, "device_type: cumulus4x (auto-detected") {
-		t.Fatalf("result = %q, want the detection notice", text)
+	if probe.calls != 0 || len(*ran) != 0 {
+		t.Fatalf("probe calls = %d, ran %q; want neither", probe.calls, *ran)
 	}
 }
 
@@ -358,6 +399,14 @@ func TestListLogUnitsWithDeviceType(t *testing.T) {
 		t.Fatalf("result = %q, want every cumulus4x unit", text)
 	}
 
+	res, _, err = ListLogUnits(context.Background(), nil, ListLogUnitsInput{DeviceType: "cumulus5x"})
+	if err != nil {
+		t.Fatalf("ListLogUnits() error = %v", err)
+	}
+	if text := strings.Join(resultTexts(res), "\n"); !strings.Contains(text, "on cumulus5x:\nclagd\nfrr\nmstpd\nptmd\nswitchd\nPass") {
+		t.Fatalf("result = %q, want exactly the cumulus5x units", text)
+	}
+
 	res, _, err = ListLogUnits(context.Background(), nil, ListLogUnitsInput{DeviceType: "fortigate"})
 	if err != nil {
 		t.Fatalf("ListLogUnits() error = %v", err)
@@ -375,20 +424,27 @@ func TestListLogUnitsWithDeviceType(t *testing.T) {
 }
 
 func TestListLogUnitsDetects(t *testing.T) {
-	resetDetection(t)
-	probe := &fakeProbe{ident: identCumulus, outputs: map[string]string{probeOSRelease: readFixture(t, "cumulus43_os_release.txt")}}
-	runProbe = probe.probe
+	for _, tt := range []struct{ fixture, dt string }{
+		{"cumulus43_os_release.txt", "cumulus4x"},
+		{"cumulus512_os_release.txt", "cumulus5x"},
+	} {
+		t.Run(tt.dt, func(t *testing.T) {
+			resetDetection(t)
+			probe := &fakeProbe{ident: identCumulus, outputs: map[string]string{probeOSRelease: readFixture(t, tt.fixture)}}
+			runProbe = probe.probe
 
-	res, _, err := ListLogUnits(context.Background(), nil, ListLogUnitsInput{Host: "sw1", Username: "u"})
-	if err != nil {
-		t.Fatalf("ListLogUnits() error = %v", err)
-	}
-	text := strings.Join(resultTexts(res), "\n")
-	if !strings.Contains(text, "on cumulus4x:\nclagd\nfrr\nmstpd\nptmd\nswitchd") || !strings.Contains(text, "device_type: cumulus4x (auto-detected over SSH)") {
-		t.Fatalf("result = %q, want the units and the detection notice", text)
-	}
-	if probe.calls != 1 {
-		t.Fatalf("probe calls = %d, want 1", probe.calls)
+			res, _, err := ListLogUnits(context.Background(), nil, ListLogUnitsInput{Host: "sw1", Username: "u"})
+			if err != nil {
+				t.Fatalf("ListLogUnits() error = %v", err)
+			}
+			text := strings.Join(resultTexts(res), "\n")
+			if !strings.Contains(text, "on "+tt.dt+":\nclagd\nfrr\nmstpd\nptmd\nswitchd") || !strings.Contains(text, "device_type: "+tt.dt+" (auto-detected over SSH)") {
+				t.Fatalf("result = %q, want the units and the detection notice", text)
+			}
+			if probe.calls != 1 {
+				t.Fatalf("probe calls = %d, want 1", probe.calls)
+			}
+		})
 	}
 }
 

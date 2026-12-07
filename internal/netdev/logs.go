@@ -17,12 +17,21 @@ import (
 	"github.com/krisiasty/netdev-ssh-mcp/internal/sshclient"
 )
 
+// cumulusLogUnits are the units get_logs may read on Cumulus Linux 4.x and
+// 5.x: the forwarding and control-plane daemons. nvued, the NVUE service on
+// 5.x, is left out on purpose: its journal is NVUE's change history, holding
+// every command an administrator typed and who ran it, which get_config and
+// run_show_command keep from the caller on both versions (4.x blocks "net
+// show commit" for the same reason).
+var cumulusLogUnits = []string{"clagd", "frr", "mstpd", "ptmd", "switchd"}
+
 // logUnits lists, per platform, the systemd units get_logs may read. Only
 // Linux-based platforms have any; get_logs refuses every other platform. The
 // unit is inserted into a bash command line, so only names listed here are
 // ever sent.
 var logUnits = map[deviceType][]string{
-	deviceTypeCumulus4x: {"clagd", "frr", "mstpd", "ptmd", "switchd"},
+	deviceTypeCumulus4x: cumulusLogUnits,
+	deviceTypeCumulus5x: cumulusLogUnits,
 }
 
 const (
@@ -279,12 +288,12 @@ func logsCommandError(dt deviceType, err error) error {
 // GetLogsInput defines the input parameters for the get_logs tool.
 type GetLogsInput struct {
 	Host       string `json:"host"       jsonschema:"hostname or IP address of the switch"`
-	Unit       string `json:"unit"       jsonschema:"systemd unit to read the journal of, one of those list_log_units returns for the platform (cumulus4x: clagd, frr, mstpd, ptmd, switchd)"`
+	Unit       string `json:"unit"       jsonschema:"systemd unit to read the journal of, one of those list_log_units returns for the platform (cumulus4x and cumulus5x: clagd, frr, mstpd, ptmd, switchd)"`
 	Since      string `json:"since,omitempty" jsonschema:"start of the time window, defaults to -1h: a relative time such as -15min, -1h, -2d or -1h30min, 'today', 'yesterday', or a device-local YYYY-MM-DD, YYYY-MM-DD HH:MM or YYYY-MM-DD HH:MM:SS"`
 	Lines      int    `json:"lines,omitempty" jsonschema:"return at most the newest N entries of the window, 1 to 100000, defaults to 1000; the result says when the limit was reached, and warns when it holds more than 1000 entries, which uses much of an agent's context and may exceed an MCP client's output limit"`
 	Username   string `json:"username,omitempty" jsonschema:"SSH username; if omitted, falls back to the DEVICE_USERNAME environment variable"`
 	Port       int    `json:"port,omitempty" jsonschema:"SSH port, defaults to 22"`
-	DeviceType string `json:"device_type,omitempty" jsonschema:"device OS type; only cumulus4x (Cumulus Linux 4.x) has log units; if omitted, the platform is auto-detected over SSH and reported in the result"`
+	DeviceType string `json:"device_type,omitempty" jsonschema:"device OS type; only cumulus4x (Cumulus Linux 4.x) and cumulus5x (Cumulus Linux 5.x) have log units; if omitted, the platform is auto-detected over SSH and reported in the result"`
 }
 
 // GetLogs returns the systemd journal of an allowed unit on a Linux-based

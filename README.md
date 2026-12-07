@@ -49,7 +49,7 @@ When a command fails, the error names the command and its exit status and, if th
 It never includes what the device printed: that output is untrusted, can contain secrets, and would bypass the
 obfuscation applied to successful output. There are exceptions on Cumulus Linux, where the reason is stated only in
 the output. For `run_ping` and `run_traceroute` the output holds no secrets, and it follows the exit status. For a
-failed `get_logs` on Cumulus Linux 4.x, the error adds the first 20 lines of the output after obfuscating them. For a
+failed `get_logs` (on 4.x and 5.x), the error adds the first 20 lines of the output after obfuscating them. For a
 failed `run_show_command` or `get_config` on Cumulus Linux 5.x, the error includes the output of `nv` (NVUE's message),
 with terminal escape sequences removed and obfuscation applied first.
 
@@ -348,11 +348,15 @@ allowed; [`list_log_units`](#list_log_units) returns it. Platforms without a lis
 
 | Platform | Unit | Service |
 | --- | --- | --- |
-| `cumulus4x` | `clagd` | MLAG |
-| `cumulus4x` | `frr` | FRRouting routing daemons (zebra, bgpd, ospfd, ...) |
-| `cumulus4x` | `mstpd` | Spanning tree |
-| `cumulus4x` | `ptmd` | Prescriptive Topology Manager |
-| `cumulus4x` | `switchd` | Switching ASIC driver |
+| `cumulus4x`, `cumulus5x` | `clagd` | MLAG |
+| `cumulus4x`, `cumulus5x` | `frr` | FRRouting routing daemons (zebra, bgpd, ospfd, ...) |
+| `cumulus4x`, `cumulus5x` | `mstpd` | Spanning tree |
+| `cumulus4x`, `cumulus5x` | `ptmd` | Prescriptive Topology Manager |
+| `cumulus4x`, `cumulus5x` | `switchd` | Switching ASIC driver |
+
+On Cumulus Linux 5.x, `nvued`, the NVUE service, is left out on purpose. Its journal is NVUE's change history: every
+command an administrator ran, and who ran it. That is the kind of data `run_show_command` refuses on 4.x
+(`net show commit`), and the command text can hold secrets that NVUE may not mask.
 
 The tool runs:
 
@@ -364,7 +368,9 @@ The account must be able to read the system journal without `sudo`, for example 
 group. Without that, journalctl prints a "You are currently not seeing messages from other users and the system" hint.
 If it can still open a journal file, the result holds at most the account's own messages and ends with a note saying
 so. On Cumulus 4.x it usually cannot, and exits with "No journal files were opened due to insufficient permissions";
-the error then includes that output and a note to add the account to the `systemd-journal` group.
+the error then includes that output and a note to add the account to the `systemd-journal` group. On Cumulus 5.x,
+members of `adm` can read the journal as well, but `adm` also opens the log files in `/var/log`, among them
+`auth.log` and NVUE's command log, so `systemd-journal` is the narrower choice on both versions.
 
 | Parameter | Type | Required | Default | Description |
 | --- | --- | --- | --- | --- |
@@ -374,7 +380,7 @@ the error then includes that output and a note to add the account to the `system
 | `lines` | int | no | 1000 | Return at most the newest N entries of the window, 1 to 100000 |
 | `username` | string | no | `DEVICE_USERNAME` | SSH username |
 | `port` | int | no | 22 | SSH port |
-| `device_type` | string | no | detected | Only `cumulus4x` has log units; see [Platform detection](#platform-detection) |
+| `device_type` | string | no | detected | Only `cumulus4x` and `cumulus5x` have log units; see [Platform detection](#platform-detection) |
 
 `since` is checked before the tool connects and accepts only:
 

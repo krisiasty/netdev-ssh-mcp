@@ -192,8 +192,8 @@ func main() {
 
 	mcp.AddTool(server, &mcp.Tool{
 		Name: "get_logs",
-		Description: "Connect to a Linux-based switch (Cumulus Linux 4.x) via SSH and return the systemd journal of one service unit. " +
-			"Only the units list_log_units returns for the platform are allowed: on cumulus4x, clagd (MLAG), frr (FRRouting: BGP, OSPF, zebra and the other routing daemons), mstpd (spanning tree), " +
+		Description: "Connect to a Linux-based switch (Cumulus Linux 4.x or 5.x) via SSH and return the systemd journal of one service unit. " +
+			"Only the units list_log_units returns for the platform are allowed: on cumulus4x and cumulus5x, clagd (MLAG), frr (FRRouting: BGP, OSPF, zebra and the other routing daemons), mstpd (spanning tree), " +
 			"ptmd (Prescriptive Topology Manager) and switchd (the switching ASIC driver). " +
 			"The tool runs \"journalctl -u <unit> --since '<since>' --lines <lines> --no-pager\"; the account must be able to read the system journal " +
 			"(for example as a member of the systemd-journal group), and the result says so when journalctl reports that it cannot. " +
@@ -211,7 +211,7 @@ func main() {
 		Name: "list_log_units",
 		Description: "List the systemd units get_logs may read on a platform. With device_type, the units of that platform are returned " +
 			"without connecting to any device. Without it, host is required and the platform is auto-detected over SSH (and cached) first, " +
-			"as in the other tools. Only Linux-based platforms have log units: cumulus4x has clagd, frr, mstpd, ptmd and switchd. " +
+			"as in the other tools. Only Linux-based platforms have log units: cumulus4x and cumulus5x have clagd, frr, mstpd, ptmd and switchd. " +
 			usernameGuidance,
 	}, netdev.ListLogUnits)
 
