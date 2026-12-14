@@ -3,7 +3,7 @@ module github.com/krisiasty/netdev-ssh-mcp
 go 1.27.4
 
 require (
-	github.com/google/jsonschema-go v0.4.3
+	github.com/google/jsonschema-go v0.4.4
 	github.com/modelcontextprotocol/go-sdk v1.8.0
 	golang.org/x/crypto v0.59.0
 )
